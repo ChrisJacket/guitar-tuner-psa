@@ -1,6 +1,5 @@
 {
     "DEFAULT_TUNING": "E standard",
-    "LAST_SELECTED_TUNING": "Drop A",
     "ALL_TUNINGS": {
         "6-String": {
             "E standard": "E A D G B E",

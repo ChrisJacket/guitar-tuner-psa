@@ -1,0 +1,1 @@
+"""Guitar Tuner application package."""

@@ -5,22 +5,17 @@ Modal dialog window with tabs for tuning categories and custom tuning creation.
 """
 import tkinter as tk
 from tkinter import messagebox, ttk
-from typing import Callable, Optional
-from tunings_manager import TuningsManager, infer_string_notes
+
+from ..core.tuning import Tuning, TuningId
+from ..state import TunerState
 
 
 class TuningDialog(tk.Toplevel):
     """Separate window containing category tabs and custom tuning builder."""
 
-    def __init__(
-        self,
-        parent: tk.Tk,
-        tunings_mgr: TuningsManager,
-        on_applied: Callable[[str], None]
-    ):
+    def __init__(self, parent: tk.Tk, state: TunerState):
         super().__init__(parent)
-        self.tunings_mgr = tunings_mgr
-        self.on_applied = on_applied
+        self.state = state
 
         self.title("Select Guitar Tuning")
         self.geometry("640x520")
@@ -44,7 +39,7 @@ class TuningDialog(tk.Toplevel):
         self.notebook = ttk.Notebook(main_frame)
         self.notebook.pack(fill="both", expand=True)
 
-        categories = self.tunings_mgr.get_categories()
+        categories = self.state.library.categories()
         self.category_listboxes = {}
 
         # Add tabs for each existing category
@@ -64,9 +59,9 @@ class TuningDialog(tk.Toplevel):
         ttk.Button(btn_bar, text="Close", command=self.destroy).pack(side="right", padx=4)
 
         # Switch to active tuning tab if possible
-        active_cat = self.tunings_mgr.active_category
+        active_cat = self.state.tuning.category
         for idx, tab_id in enumerate(self.notebook.tabs()):
-            if active_cat in self.notebook.tab(tab_id, "text"):
+            if self.notebook.tab(tab_id, "text").strip() == active_cat:
                 self.notebook.select(idx)
                 break
 
@@ -93,7 +88,7 @@ class TuningDialog(tk.Toplevel):
         names = list(tunings.keys())
         for idx, name in enumerate(names):
             listbox.insert("end", f"  {name}")
-            if name == self.tunings_mgr.active_tuning_name:
+            if TuningId(cat_name, name) == self.state.tuning.id:
                 listbox.selection_set(idx)
                 listbox.see(idx)
 
@@ -129,10 +124,11 @@ class TuningDialog(tk.Toplevel):
             title_lbl.config(text=tuning_name)
             notes_raw_lbl.config(text=f"Formula: {notes_str}")
             try:
-                parsed = infer_string_notes(notes_str)
-                lines = [f"• {p[0]}: {p[2]:.2f} Hz" for p in parsed]
+                strings = Tuning.from_formula(tuning_name, cat_name, notes_str).strings(self.state.reference)
+                lines = [f"• {s.label}: {s.frequency_hz:.2f} Hz" for s in strings]
                 strings_lbl.config(text="\n".join(lines))
-                apply_btn.config(state="normal", command=lambda: self._apply_and_close(tuning_name))
+                apply_btn.config(state="normal",
+                                 command=lambda: self._apply_and_close(TuningId(cat_name, tuning_name)))
             except Exception as e:
                 strings_lbl.config(text=f"Error parsing notes: {e}")
                 apply_btn.config(state="disabled")
@@ -157,9 +153,9 @@ class TuningDialog(tk.Toplevel):
         name_entry.grid(row=0, column=1, sticky="w", padx=8, pady=4)
 
         ttk.Label(form, text="Category:").grid(row=1, column=0, sticky="w", pady=4)
-        existing_cats = list(self.tunings_mgr.get_categories().keys())
+        existing_cats = list(self.state.library.categories().keys())
         cat_var = tk.StringVar(value=existing_cats[0] if existing_cats else "6-String")
-        cat_combo = ttk.Combobox(form, textvariable=cat_var, values=existing_cats + ["Custom"], width=30)
+        cat_combo = ttk.Combobox(form, textvariable=cat_var, values=existing_cats + [c for c in ["Custom"] if c not in existing_cats], width=30)
         cat_combo.grid(row=1, column=1, sticky="w", padx=8, pady=4)
 
         ttk.Label(form, text="Notes:").grid(row=2, column=0, sticky="w", pady=4)
@@ -191,15 +187,11 @@ class TuningDialog(tk.Toplevel):
                 status_lbl.config(text="")
                 return
             try:
-                parsed = infer_string_notes(text)
-                if not parsed:
-                    preview_lbl.config(text="No notes recognized.")
-                    status_lbl.config(text="Please enter at least one note.")
-                    return
-                chips = "   ".join([f"{p[0]} ({p[2]:.1f} Hz)" for p in parsed])
-                preview_lbl.config(text=f"Total Strings: {len(parsed)}\n\n{chips}")
+                strings = Tuning.from_formula("preview", "", text).strings(self.state.reference)
+                chips = "   ".join([f"{s.label} ({s.frequency_hz:.1f} Hz)" for s in strings])
+                preview_lbl.config(text=f"Total Strings: {len(strings)}\n\n{chips}")
                 status_lbl.config(text="")
-            except Exception as e:
+            except ValueError as e:
                 preview_lbl.config(text="")
                 status_lbl.config(text=f"Invalid format: {e}")
 
@@ -207,25 +199,15 @@ class TuningDialog(tk.Toplevel):
         refresh_preview()
 
         def save_and_apply():
-            t_name = name_var.get().strip()
-            t_cat = cat_var.get().strip()
-            t_notes = notes_var.get().strip()
-            if not t_name:
-                messagebox.showerror("Validation Error", "Please provide a name for this tuning.", parent=self)
+            try:
+                self.state.add_custom_tuning(cat_var.get(), name_var.get(), notes_var.get())
+            except ValueError as e:
+                messagebox.showerror("Invalid tuning", str(e), parent=self)
                 return
-            if not t_cat:
-                t_cat = "6-String"
-
-            ok = self.tunings_mgr.add_custom_tuning(t_cat, t_name, t_notes)
-            if ok:
-                self.on_applied(t_name)
-                self.destroy()
-            else:
-                messagebox.showerror("Error", "Could not parse or save tuning. Please check notes.", parent=self)
+            self.destroy()
 
         ttk.Button(container, text="\u2713 Save & Apply Tuning", command=save_and_apply).pack(fill="x")
 
-    def _apply_and_close(self, tuning_name: str):
-        if self.tunings_mgr.set_active_tuning(tuning_name):
-            self.on_applied(tuning_name)
+    def _apply_and_close(self, tuning_id: TuningId):
+        self.state.select_tuning(tuning_id)
         self.destroy()

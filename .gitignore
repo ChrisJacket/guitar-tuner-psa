@@ -1,2 +1,8 @@
-*__pycache__/
-*.venv
+__pycache__/
+.venv/
+venv/
+.vscode
+
+# Per-user state
+user_settings.json
+*.corrupt-*
