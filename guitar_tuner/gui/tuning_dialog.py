@@ -1,86 +1,59 @@
-"""
-gui/tuning_dialog.py
-====================
-Modal dialog window with tabs for tuning categories and custom tuning creation.
-"""
+"""Modal dialog window with tabs for tuning categories and custom tuning creation."""
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from ..core.tuning import Tuning, TuningId
-from ..state import TunerState
+from ..app import TunerState
+from ..music import Tuning, TuningId
+from . import theme
 
 
 class TuningDialog(tk.Toplevel):
-    """Separate window containing category tabs and custom tuning builder."""
-
     def __init__(self, parent: tk.Tk, state: TunerState):
         super().__init__(parent)
         self.state = state
-
         self.title("Select Guitar Tuning")
         self.geometry("640x520")
         self.minsize(560, 440)
         self.transient(parent)
         self.grab_set()
 
-        self._build_ui()
-        self.focus_set()
+        main = ttk.Frame(self, padding=12)
+        main.pack(fill="both", expand=True)
+        ttk.Label(main, text="Choose a target tuning or create a custom one:",
+                  font=(theme.FONT_FAMILY, 11, "bold")).pack(anchor="w", pady=(0, 8))
 
-    def _build_ui(self):
-        main_frame = ttk.Frame(self, padding=12)
-        main_frame.pack(fill="both", expand=True)
+        notebook = ttk.Notebook(main)
+        notebook.pack(fill="both", expand=True)
 
-        ttk.Label(
-            main_frame,
-            text="Choose a target tuning or create a custom one:",
-            font=("Helvetica", 11, "bold")
-        ).pack(anchor="w", pady=(0, 8))
-
-        self.notebook = ttk.Notebook(main_frame)
-        self.notebook.pack(fill="both", expand=True)
-
-        categories = self.state.library.categories()
-        self.category_listboxes = {}
-
-        # Add tabs for each existing category
-        for cat_name, tunings in categories.items():
-            tab = ttk.Frame(self.notebook, padding=10)
-            self.notebook.add(tab, text=f" {cat_name} ")
+        for cat_name, tunings in state.library.categories().items():
+            tab = ttk.Frame(notebook, padding=10)
+            notebook.add(tab, text=f" {cat_name} ")
             self._build_category_tab(tab, cat_name, tunings)
 
-        # Add Custom Tuning tab
-        custom_tab = ttk.Frame(self.notebook, padding=10)
-        self.notebook.add(custom_tab, text=" Custom Tuning ")
+        custom_tab = ttk.Frame(notebook, padding=10)
+        notebook.add(custom_tab, text=" Custom Tuning ")
         self._build_custom_tab(custom_tab)
 
-        # Bottom button bar
-        btn_bar = ttk.Frame(main_frame, padding=(0, 10, 0, 0))
+        btn_bar = ttk.Frame(main, padding=(0, 10, 0, 0))
         btn_bar.pack(fill="x")
         ttk.Button(btn_bar, text="Close", command=self.destroy).pack(side="right", padx=4)
 
-        # Switch to active tuning tab if possible
-        active_cat = self.state.tuning.category
-        for idx, tab_id in enumerate(self.notebook.tabs()):
-            if self.notebook.tab(tab_id, "text").strip() == active_cat:
-                self.notebook.select(idx)
+        active_cat = state.tuning.category
+        for idx, tab_id in enumerate(notebook.tabs()):
+            if notebook.tab(tab_id, "text").strip() == active_cat:
+                notebook.select(idx)
                 break
+        self.focus_set()
 
-    def _build_category_tab(self, parent: ttk.Frame, cat_name: str, tunings: dict):
-        # Split into list and preview
+    def _build_category_tab(self, parent: ttk.Frame, cat_name: str, tunings: dict) -> None:
         paned = ttk.PanedWindow(parent, orient="horizontal")
         paned.pack(fill="both", expand=True)
 
         list_frame = ttk.Frame(paned)
         paned.add(list_frame, weight=1)
-
         scrollbar = ttk.Scrollbar(list_frame, orient="vertical")
-        listbox = tk.Listbox(
-            list_frame,
-            yscrollcommand=scrollbar.set,
-            font=("Helvetica", 10),
-            activestyle="none",
-            selectmode="single"
-        )
+        listbox = tk.Listbox(list_frame, yscrollcommand=scrollbar.set, font=(theme.FONT_FAMILY, 10),
+                             activestyle="none", selectmode="single")
         scrollbar.config(command=listbox.yview)
         scrollbar.pack(side="right", fill="y")
         listbox.pack(side="left", fill="both", expand=True)
@@ -92,103 +65,92 @@ class TuningDialog(tk.Toplevel):
                 listbox.selection_set(idx)
                 listbox.see(idx)
 
-        # Right frame: details preview & Apply button
-        detail_frame = ttk.Frame(paned, padding=(12, 4))
-        paned.add(detail_frame, weight=1)
-
-        title_lbl = ttk.Label(detail_frame, text="", font=("Helvetica", 11, "bold"))
+        detail = ttk.Frame(paned, padding=(12, 4))
+        paned.add(detail, weight=1)
+        title_lbl = ttk.Label(detail, font=(theme.FONT_FAMILY, 11, "bold"))
         title_lbl.pack(anchor="w", pady=(0, 6))
+        formula_lbl = ttk.Label(detail, foreground=theme.MUTED)
+        formula_lbl.pack(anchor="w", pady=(0, 8))
 
-        notes_raw_lbl = ttk.Label(detail_frame, text="", foreground="#666666")
-        notes_raw_lbl.pack(anchor="w", pady=(0, 8))
-
-        strings_box = ttk.LabelFrame(detail_frame, text="Inferred Strings & Frequencies", padding=8)
-        strings_box.pack(fill="both", expand=True, pady=(0, 10))
-
-        strings_lbl = ttk.Label(strings_box, text="", justify="left", font=("Helvetica", 10))
+        box = ttk.LabelFrame(detail, text="Inferred Strings & Frequencies", padding=8)
+        box.pack(fill="both", expand=True, pady=(0, 10))
+        strings_lbl = ttk.Label(box, justify="left", font=(theme.FONT_FAMILY, 10))
         strings_lbl.pack(anchor="nw", fill="both", expand=True)
 
-        apply_btn = ttk.Button(detail_frame, text="\u2713 Apply & Select Tuning", state="disabled")
+        apply_btn = ttk.Button(detail, text="\u2713 Apply & Select Tuning", state="disabled")
         apply_btn.pack(fill="x", pady=4)
 
-        def update_selection(event=None):
+        def on_select(_event=None):
             sel = listbox.curselection()
             if not sel:
                 title_lbl.config(text="")
-                notes_raw_lbl.config(text="")
+                formula_lbl.config(text="")
                 strings_lbl.config(text="")
                 apply_btn.config(state="disabled")
                 return
-            tuning_name = names[sel[0]]
-            notes_str = tunings[tuning_name]
-            title_lbl.config(text=tuning_name)
-            notes_raw_lbl.config(text=f"Formula: {notes_str}")
+            name = names[sel[0]]
+            formula = tunings[name]
+            title_lbl.config(text=name)
+            formula_lbl.config(text=f"Formula: {formula}")
             try:
-                strings = Tuning.from_formula(tuning_name, cat_name, notes_str).strings(self.state.reference)
-                lines = [f"• {s.label}: {s.frequency_hz:.2f} Hz" for s in strings]
-                strings_lbl.config(text="\n".join(lines))
+                strings = Tuning.from_formula(name, cat_name, formula).strings(self.state.a4_hz)
+                strings_lbl.config(text="\n".join(f"\u2022 {s.label}: {s.frequency_hz:.2f} Hz" for s in strings))
                 apply_btn.config(state="normal",
-                                 command=lambda: self._apply_and_close(TuningId(cat_name, tuning_name)))
+                                 command=lambda: (self.state.select_tuning(TuningId(cat_name, name)), self.destroy()))
             except Exception as e:
                 strings_lbl.config(text=f"Error parsing notes: {e}")
                 apply_btn.config(state="disabled")
 
-        listbox.bind("<<ListboxSelect>>", update_selection)
-        listbox.bind("<Double-Button-1>", lambda e: apply_btn.invoke() if str(apply_btn["state"]) == "normal" else None)
-
+        listbox.bind("<<ListboxSelect>>", on_select)
+        listbox.bind("<Double-Button-1>", lambda _e: apply_btn.invoke() if str(apply_btn["state"]) == "normal" else None)
         if names:
-            # Trigger initial preview
-            update_selection()
+            on_select()
 
-    def _build_custom_tab(self, parent: ttk.Frame):
+    def _build_custom_tab(self, parent: ttk.Frame) -> None:
         container = ttk.Frame(parent, padding=8)
         container.pack(fill="both", expand=True)
-
         form = ttk.Frame(container)
         form.pack(fill="x", pady=(0, 12))
 
         ttk.Label(form, text="Tuning Name:").grid(row=0, column=0, sticky="w", pady=4)
         name_var = tk.StringVar(value="Custom Tuning")
-        name_entry = ttk.Entry(form, textvariable=name_var, width=32)
-        name_entry.grid(row=0, column=1, sticky="w", padx=8, pady=4)
+        ttk.Entry(form, textvariable=name_var, width=32).grid(row=0, column=1, sticky="w", padx=8, pady=4)
 
         ttk.Label(form, text="Category:").grid(row=1, column=0, sticky="w", pady=4)
-        existing_cats = list(self.state.library.categories().keys())
-        cat_var = tk.StringVar(value=existing_cats[0] if existing_cats else "6-String")
-        cat_combo = ttk.Combobox(form, textvariable=cat_var, values=existing_cats + [c for c in ["Custom"] if c not in existing_cats], width=30)
-        cat_combo.grid(row=1, column=1, sticky="w", padx=8, pady=4)
+        cats = list(self.state.library.categories().keys())
+        cat_var = tk.StringVar(value=cats[0] if cats else "6-String")
+        ttk.Combobox(form, textvariable=cat_var,
+                     values=cats + (["Custom"] if "Custom" not in cats else []), width=30
+                     ).grid(row=1, column=1, sticky="w", padx=8, pady=4)
 
         ttk.Label(form, text="Notes:").grid(row=2, column=0, sticky="w", pady=4)
         notes_var = tk.StringVar(value="D A D G B E")
-        notes_entry = ttk.Entry(form, textvariable=notes_var, width=32)
-        notes_entry.grid(row=2, column=1, sticky="w", padx=8, pady=4)
+        ttk.Entry(form, textvariable=notes_var, width=32).grid(row=2, column=1, sticky="w", padx=8, pady=4)
 
-        hint = ttk.Label(
+        ttk.Label(
             form,
-            text="Space-separated notes from low to high string.\nOctave is optional (e.g. 'C G C F A D' or 'C2 G2 C3 F3 A3 D4').",
-            foreground="#666666",
-            font=("Helvetica", 9)
-        )
-        hint.grid(row=3, column=0, columnspan=2, sticky="w", pady=(2, 8))
+            text="Space-separated notes from low to high string.\n"
+                 "Octave is optional (e.g. 'C G C F A D' or 'C2 G2 C3 F3 A3 D4').",
+            foreground=theme.MUTED, font=(theme.FONT_FAMILY, 9),
+        ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(2, 8))
 
         preview_box = ttk.LabelFrame(container, text="Live Inferred Strings Preview", padding=10)
         preview_box.pack(fill="both", expand=True, pady=(0, 12))
-
-        preview_lbl = ttk.Label(preview_box, text="", font=("Helvetica", 10), justify="left")
+        preview_lbl = ttk.Label(preview_box, font=(theme.FONT_FAMILY, 10), justify="left")
         preview_lbl.pack(anchor="nw", fill="both", expand=True)
 
-        status_lbl = ttk.Label(container, text="", foreground="#c0392b")
+        status_lbl = ttk.Label(container, foreground=theme.HINT_BAD)
         status_lbl.pack(anchor="w", pady=(0, 4))
 
-        def refresh_preview(*args):
+        def refresh_preview(*_args):
             text = notes_var.get().strip()
             if not text:
                 preview_lbl.config(text="(Enter note names above)")
                 status_lbl.config(text="")
                 return
             try:
-                strings = Tuning.from_formula("preview", "", text).strings(self.state.reference)
-                chips = "   ".join([f"{s.label} ({s.frequency_hz:.1f} Hz)" for s in strings])
+                strings = Tuning.from_formula("preview", "", text).strings(self.state.a4_hz)
+                chips = "   ".join(f"{s.label} ({s.frequency_hz:.1f} Hz)" for s in strings)
                 preview_lbl.config(text=f"Total Strings: {len(strings)}\n\n{chips}")
                 status_lbl.config(text="")
             except ValueError as e:
@@ -207,7 +169,3 @@ class TuningDialog(tk.Toplevel):
             self.destroy()
 
         ttk.Button(container, text="\u2713 Save & Apply Tuning", command=save_and_apply).pack(fill="x")
-
-    def _apply_and_close(self, tuning_id: TuningId):
-        self.state.select_tuning(tuning_id)
-        self.destroy()

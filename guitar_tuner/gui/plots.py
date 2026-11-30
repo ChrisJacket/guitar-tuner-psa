@@ -12,8 +12,8 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
 import numpy as np
 
-from ..core.reading import TuningReading
-from ..core.tuning import GuitarString
+from ..music import GuitarString, TuningReading
+
 from ..dsp import FileAnalysisResult
 from . import theme
 

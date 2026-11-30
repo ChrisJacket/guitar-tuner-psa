@@ -1,14 +1,10 @@
-"""
-guitar_tuner/gui/replay_tab.py
-==============================
-Note replay tab: play reference tones (A1..C6 or the open strings) with selectable timbre and looping.
-"""
+"""Note replay tab: play reference tones (A1..C6 or open strings) with selectable timbre and looping."""
 import tkinter as tk
 from tkinter import ttk
 
-from ..audio import AudioPlayer, get_synthesizer, synthesizer_names
-from ..core.notes import Note
-from ..state import TunerState
+from ..app import TunerState
+from ..audio import AudioPlayer, synthesizer_names
+from ..music import Note, midi_to_hz
 from . import theme
 
 REPLAY_NOTES = [Note(m) for m in range(33, 85)]  # A1 .. C6
@@ -29,13 +25,17 @@ class NoteReplayTab(ttk.Frame):
 
         self._build_note_selector()
         self._build_options()
-        self._build_actions()
+
+        actions = ttk.Frame(self)
+        actions.pack(pady=8)
+        ttk.Button(actions, text="\u25b6  Play Tone", command=self.play).pack(side="left", padx=8)
+        ttk.Button(actions, text="\u25a0  Stop", command=self.player.stop).pack(side="left", padx=8)
 
         self.strings_box = ttk.LabelFrame(self, text="Open Strings of Active Tuning (click to select and play)",
                                           padding=10)
         self.strings_box.pack(fill="x", padx=20, pady=16)
 
-        state.subscribe(lambda _state: self.refresh())
+        state.subscribe(lambda _s: self.refresh())
         self.refresh()
 
     def _build_note_selector(self) -> None:
@@ -69,14 +69,7 @@ class NoteReplayTab(ttk.Frame):
         ttk.Spinbox(grid, from_=0.1, to=10.0, increment=0.5, textvariable=self.interval_var, width=5).grid(
             row=0, column=4, sticky="w", padx=6, pady=4)
 
-    def _build_actions(self) -> None:
-        row = ttk.Frame(self)
-        row.pack(pady=8)
-        ttk.Button(row, text="\u25b6  Play Tone", command=self.play).pack(side="left", padx=8)
-        ttk.Button(row, text="\u25a0  Stop", command=self.player.stop).pack(side="left", padx=8)
-
     def refresh(self) -> None:
-        """Rebuild the open-string buttons and frequency labels for the active tuning."""
         for widget in self.strings_box.winfo_children():
             widget.destroy()
         for string in self.state.strings:
@@ -95,7 +88,7 @@ class NoteReplayTab(ttk.Frame):
 
     @property
     def frequency(self) -> float:
-        return self.state.reference.frequency(self.note)
+        return midi_to_hz(self.note.midi, self.state.a4_hz)
 
     def step(self, semitones: int) -> None:
         lowest, highest = REPLAY_NOTES[0].midi, REPLAY_NOTES[-1].midi
@@ -110,5 +103,4 @@ class NoteReplayTab(ttk.Frame):
             interval = float(self.interval_var.get())
         except (tk.TclError, ValueError):
             interval = 1.0
-        self.player.play(self.frequency, get_synthesizer(self.synth_var.get()),
-                         loop=self.loop_var.get(), interval_sec=interval)
+        self.player.play(self.frequency, self.synth_var.get(), loop=self.loop_var.get(), interval_sec=interval)

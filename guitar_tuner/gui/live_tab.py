@@ -1,20 +1,13 @@
-"""
-guitar_tuner/gui/live_tab.py
-============================
-Live tuner tab: microphone capture, pitch detection, readout, level meter and spectrum.
-"""
+"""Live tuner tab: microphone capture, pitch detection, readout, level meter, and spectrum."""
 import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 from typing import Callable, Optional
 
-from ..audio import AudioInputError, DeviceCatalog, LiveAudioInput, StreamInfo
-from ..audio.devices import DEFAULT_INPUT
-from ..core.hold import ReadingHold
-from ..core.reading import StringMatcher, TuningReading
-from ..core.smoothing import PitchSmoother
-from ..dsp import PitchDetector, SpectrumAnalyzer, compute_rms
-from ..state import TunerState
+from ..app import TunerState
+from ..audio import DEFAULT_INPUT, AudioInputError, DeviceCatalog, LiveAudioInput, StreamInfo
+from ..dsp import PitchSmoother, compute_rms, compute_spectrum, detect_pitch
+from ..music import TuningReading, match_string
 from . import theme
 from .plots import SpectrumPlot
 from .readout import Readout
@@ -24,9 +17,11 @@ LISTENING_MESSAGE = "Listening\u2026 pluck a string"
 
 
 class LiveTunerTab(ttk.Frame):
-    TICK_MS = 50            # ~20 Hz refresh
-    HOLD_SECONDS = 1.2      # keep the last reading visible after the note stops
-    FULL_SCALE_RMS = 0.05   # RMS that fills the level bar
+    TICK_MS = 50
+    HOLD_SECONDS = 1.2
+    FULL_SCALE_RMS = 0.05
+    MIN_FREQ = 40.0
+    MAX_FREQ = 700.0
 
     def __init__(
         self,
@@ -34,9 +29,6 @@ class LiveTunerTab(ttk.Frame):
         state: TunerState,
         audio_input: LiveAudioInput,
         devices: DeviceCatalog,
-        detector: PitchDetector,
-        spectrum_analyzer: SpectrumAnalyzer,
-        matcher: StringMatcher,
         on_highlight: Callable[[Optional[int]], None],
         **kwargs,
     ):
@@ -44,14 +36,12 @@ class LiveTunerTab(ttk.Frame):
         self.state = state
         self.audio_input = audio_input
         self.devices = devices
-        self.detector = detector
-        self.spectrum_analyzer = spectrum_analyzer
-        self.matcher = matcher
         self.on_highlight = on_highlight
 
         self.running = False
         self._after_id: Optional[str] = None
-        self.hold = ReadingHold(self.HOLD_SECONDS)
+        self._held_reading: Optional[TuningReading] = None
+        self._held_at: float = 0.0
         self.smoother = PitchSmoother()
 
         self._build_controls()
@@ -59,7 +49,7 @@ class LiveTunerTab(ttk.Frame):
         self.readout.pack(fill="x", pady=(4, 4))
         self.readout.clear(IDLE_MESSAGE)
 
-        self.spectrum = SpectrumPlot(self, spectrum_analyzer.min_freq, spectrum_analyzer.max_freq)
+        self.spectrum = SpectrumPlot(self, self.MIN_FREQ, self.MAX_FREQ)
         self.spectrum.pack(fill="both", expand=True)
         self.spectrum.set_strings(state.strings)
         state.subscribe(lambda s: self.spectrum.set_strings(s.strings))
@@ -75,10 +65,9 @@ class LiveTunerTab(ttk.Frame):
         self.device_var = tk.StringVar(value=DEFAULT_INPUT.name)
         self.device_combo = ttk.Combobox(bar, textvariable=self.device_var, state="readonly", width=34)
         self.device_combo.pack(side="left", padx=4)
-        self.device_combo.bind("<<ComboboxSelected>>", self._on_device_changed)
+        self.device_combo.bind("<<ComboboxSelected>>", lambda _e: self.start() if self.running else None)
         self._populate_devices()
-        self.refresh_button = ttk.Button(bar, text="\u27f3", width=3, command=self.refresh_devices)
-        self.refresh_button.pack(side="left")
+        ttk.Button(bar, text="\u27f3", width=3, command=self.refresh_devices).pack(side="left")
 
         ttk.Label(bar, text="Mic Level:").pack(side="left", padx=(12, 4))
         self.level_bar = ttk.Progressbar(bar, orient="horizontal", length=80, mode="determinate")
@@ -90,15 +79,10 @@ class LiveTunerTab(ttk.Frame):
     def _populate_devices(self) -> None:
         self.device_combo.config(values=[d.name for d in self.devices.devices])
 
-    def _selected_device(self) -> Optional[int]:
-        device = self.devices.find(self.device_var.get())
-        return device.index if device else None
-
     def refresh_devices(self) -> None:
-        """Rescan input devices, keeping the selection if it still exists."""
         was_running = self.running
         if was_running:
-            self.stop()  # the audio backend cannot be re-initialised with an open stream
+            self.stop()
         selected = self.device_var.get()
         self.devices.refresh()
         self._populate_devices()
@@ -108,27 +92,23 @@ class LiveTunerTab(ttk.Frame):
         if was_running:
             self.start()
         if lost:
-            self.status_label.config(text=f"\u201c{selected}\u201d is no longer available \u2014 "
-                                          f"switched to {DEFAULT_INPUT.name}.", foreground=theme.AMBER)
+            self.status_label.config(
+                text=f"\u201c{selected}\u201d is no longer available \u2014 switched to {DEFAULT_INPUT.name}.",
+                foreground=theme.AMBER,
+            )
         elif not was_running:
             count = len(self.devices.devices) - 1
             self.status_label.config(text=f"Device list refreshed: {count} input device(s) found.",
                                      foreground=theme.MUTED)
 
-    def _on_device_changed(self, _event=None) -> None:
-        if self.running:
-            self.start()
-
     def toggle(self) -> None:
-        if self.running:
-            self.stop()
-        else:
-            self.start()
+        self.stop() if self.running else self.start()
 
     def start(self) -> None:
         self._cancel_tick()
+        device = self.devices.find(self.device_var.get())
         try:
-            info = self.audio_input.start(self._selected_device())
+            info = self.audio_input.start(device.index if device else None)
         except AudioInputError as e:
             self.stop()
             self.status_label.config(text="No input device available.", foreground=theme.RED)
@@ -136,15 +116,14 @@ class LiveTunerTab(ttk.Frame):
                                                 "by another application.", parent=self)
             return
         self.running = True
-        self.hold.reset()
+        self._held_reading = None
         self.smoother.reset()
         self.readout.clear(LISTENING_MESSAGE)
         self.toggle_button.config(text="Stop listening")
-        self.report_stream(info)
+        self._report_stream(info)
         self._tick()
 
-    def report_stream(self, info: StreamInfo) -> None:
-        """Show which device is in use, flagging (and selecting) a fallback device."""
+    def _report_stream(self, info: StreamInfo) -> None:
         if info.used_fallback:
             fallback_name = self.devices.name_of(info.device_index)
             if fallback_name is not None:
@@ -157,7 +136,7 @@ class LiveTunerTab(ttk.Frame):
     def stop(self) -> None:
         self._cancel_tick()
         self.running = False
-        self.hold.reset()
+        self._held_reading = None
         self.smoother.reset()
         self.audio_input.stop()
         self.toggle_button.config(text="Start listening")
@@ -181,23 +160,21 @@ class LiveTunerTab(ttk.Frame):
         self._after_id = self.after(self.TICK_MS, self._tick)
 
     def process_buffer(self, buffer, sample_rate: int, now: float) -> Optional[TuningReading]:
-        """Analyse one audio buffer and update all live visuals."""
-        rms = compute_rms(buffer)
-        self.level_bar["value"] = min(100.0, rms / self.FULL_SCALE_RMS * 100.0)
+        self.level_bar["value"] = min(100.0, compute_rms(buffer) / self.FULL_SCALE_RMS * 100.0)
 
-        pitch = self.smoother.update(self.detector.detect(buffer, sample_rate))
-        reading = self.matcher.match(pitch, self.state.strings)
-        freqs, mags = self.spectrum_analyzer.compute(buffer, sample_rate)
+        pitch = self.smoother.update(detect_pitch(buffer, sample_rate))
+        reading = match_string(pitch, self.state.strings)
+        freqs, mags = compute_spectrum(buffer, sample_rate, min_freq=self.MIN_FREQ, max_freq=self.MAX_FREQ)
         self.spectrum.update_spectrum(freqs, mags)
 
-        was_showing = self.hold.current is not None
-        displayed = self.hold.update(reading, now)
+        was_showing = self._held_reading is not None
         if reading is not None:
+            self._held_reading, self._held_at = reading, now
             self.readout.show(reading)
             self.on_highlight(reading.string.index)
             self.spectrum.show_reading(reading)
-        elif displayed is None and was_showing:
-            # Hold expired: clear every reading-related visual together
+        elif was_showing and now - self._held_at >= self.HOLD_SECONDS:
+            self._held_reading = None
             self.smoother.reset()
             self.readout.clear(LISTENING_MESSAGE)
             self.on_highlight(None)

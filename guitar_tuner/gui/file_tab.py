@@ -1,19 +1,16 @@
-"""
-guitar_tuner/gui/file_tab.py
-============================
-File input tab: offline pitch analysis of an audio file with a pitch contour plot.
-"""
+"""File input tab: offline pitch analysis of an audio file with a pitch contour plot."""
 import os
+import threading
+import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from typing import Callable, Optional
 
-from ..core.reading import StringMatcher, TuningReading
-from ..dsp import AudioFileAnalyzer, FileAnalysisResult
-from ..state import TunerState
+from ..app import TunerState
+from ..dsp import FileAnalysisResult, analyze_file
+from ..music import match_string
 from . import theme
 from .plots import PitchContourPlot
 from .readout import Readout
-from .tasks import BackgroundTask
 
 AUDIO_FILETYPES = [
     ("Audio files", "*.wav *.mp3 *.flac *.ogg *.aiff *.aif"),
@@ -22,21 +19,13 @@ AUDIO_FILETYPES = [
 
 
 class FileAnalysisTab(ttk.Frame):
-    def __init__(
-        self,
-        master,
-        state: TunerState,
-        analyzer: AudioFileAnalyzer,
-        matcher: StringMatcher,
-        on_highlight: Callable[[Optional[int]], None],
-        **kwargs,
-    ):
+    def __init__(self, master, state: TunerState, on_highlight: Callable[[Optional[int]], None], **kwargs):
         super().__init__(master, padding=10, **kwargs)
         self.state = state
-        self.analyzer = analyzer
-        self.matcher = matcher
         self.on_highlight = on_highlight
-        self._task: Optional[BackgroundTask] = None
+        self._busy = False
+        self._job_id = 0
+        self._after_id: Optional[str] = None
 
         bar = ttk.Frame(self)
         bar.pack(fill="x")
@@ -53,48 +42,49 @@ class FileAnalysisTab(ttk.Frame):
         self.plot.pack(fill="both", expand=True)
 
     def choose_file(self) -> None:
-        if self.busy:
+        if self._busy:
             return
         path = filedialog.askopenfilename(title="Choose Guitar Audio File", filetypes=AUDIO_FILETYPES)
         if path:
             self.analyze(path)
 
-    @property
-    def busy(self) -> bool:
-        return self._task is not None and self._task.running
-
-    def analyze(self, path: str) -> BackgroundTask:
-        """Analyse ``path`` on a worker thread; the result is shown when it completes."""
-        if self._task is not None:
-            self._task.cancel()
+    def analyze(self, path: str) -> None:
+        self._job_id += 1
+        job_id = self._job_id
+        self._busy = True
         self.file_label.config(text=os.path.basename(path))
         self.readout.clear("Analyzing audio\u2026")
         self.choose_button.config(state="disabled")
-        self._task = BackgroundTask(
-            self,
-            lambda: self.analyzer.analyze(path),
-            on_success=self._on_analysis_done,
-            on_error=self._on_analysis_failed,
-        ).start()
-        return self._task
 
-    def _on_analysis_done(self, result: FileAnalysisResult) -> None:
-        self.choose_button.config(state="normal")
-        self.show_result(result)
+        outcome: dict = {}
 
-    def _on_analysis_failed(self, error: BaseException) -> None:
-        self.choose_button.config(state="normal")
-        self.readout.clear("Error analyzing file.")
-        self.plot.clear()
-        messagebox.showerror("Analysis Error", f"Failed to analyze audio file:\n{error}", parent=self)
+        def worker():
+            try:
+                outcome["result"] = analyze_file(path)
+            except BaseException as e:
+                outcome["error"] = e
 
-    def destroy(self) -> None:
-        if self._task is not None:
-            self._task.cancel()
-        super().destroy()
+        def poll():
+            self._after_id = None
+            if job_id != self._job_id:
+                return
+            if "result" not in outcome and "error" not in outcome:
+                self._after_id = self.after(50, poll)
+                return
+            self._busy = False
+            self.choose_button.config(state="normal")
+            if "error" in outcome:
+                self.readout.clear("Error analyzing file.")
+                self.plot.clear()
+                messagebox.showerror("Analysis Error", f"Failed to analyze audio file:\n{outcome['error']}", parent=self)
+            else:
+                self._show_result(outcome["result"])
 
-    def show_result(self, result: FileAnalysisResult) -> Optional[TuningReading]:
-        reading = self.matcher.match(result.dominant_hz, self.state.strings)
+        threading.Thread(target=worker, daemon=True).start()
+        self._after_id = self.after(50, poll)
+
+    def _show_result(self, result: FileAnalysisResult) -> None:
+        reading = match_string(result.dominant_hz, self.state.strings)
         if reading is not None:
             self.readout.show(reading)
             self.on_highlight(reading.string.index)
@@ -102,4 +92,12 @@ class FileAnalysisTab(ttk.Frame):
             self.readout.clear("No sustained pitch detected in audio file.")
             self.on_highlight(None)
         self.plot.show(result, reading)
-        return reading
+
+    def destroy(self) -> None:
+        self._job_id += 1
+        if self._after_id is not None:
+            try:
+                self.after_cancel(self._after_id)
+            except tk.TclError:
+                pass
+        super().destroy()

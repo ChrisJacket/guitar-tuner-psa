@@ -3,7 +3,7 @@ guitar_tuner/gui/theme.py
 =========================
 Shared colours, fonts and colour rules for the GUI components.
 """
-from ..core.reading import IN_TUNE_CENTS
+from ..music import IN_TUNE_CENTS
 
 FONT_FAMILY = "Helvetica"
 
