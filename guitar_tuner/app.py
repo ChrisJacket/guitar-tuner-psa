@@ -1,6 +1,7 @@
 """Application state, composition root, and GUI entry point."""
 import logging
 import os
+import sys
 from typing import Callable, List, Optional
 
 from .music import DEFAULT_A4_HZ, GuitarString, Tuning, TuningId, clamp_a4
@@ -9,6 +10,8 @@ from .storage import TuningLibrary, UserSettings, load_json, save_json
 log = logging.getLogger(__name__)
 
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+RESOURCE_DIR = getattr(sys, "_MEIPASS", PROJECT_DIR)
+DATA_DIR = os.path.dirname(os.path.abspath(sys.executable)) if getattr(sys, "frozen", False) else PROJECT_DIR
 PRESETS_FILE = "tunings.json"
 SETTINGS_FILE = "user_settings.json"
 FALLBACK_TUNING = Tuning.from_formula("E standard", "6-String", "E A D G B E")
@@ -79,12 +82,14 @@ class TunerState:
                 log.exception("State listener failed")
 
 
-def build_state(base_dir: str = PROJECT_DIR) -> TunerState:
-    library = TuningLibrary.from_presets_file(os.path.join(base_dir, PRESETS_FILE))
-    return TunerState(library, os.path.join(base_dir, SETTINGS_FILE))
+def build_state(base_dir: Optional[str] = None) -> TunerState:
+    presets_dir = base_dir if base_dir is not None else RESOURCE_DIR
+    settings_dir = base_dir if base_dir is not None else DATA_DIR
+    library = TuningLibrary.from_presets_file(os.path.join(presets_dir, PRESETS_FILE))
+    return TunerState(library, os.path.join(settings_dir, SETTINGS_FILE))
 
 
-def run(base_dir: str = PROJECT_DIR) -> None:
+def run(base_dir: Optional[str] = None) -> None:
     from .gui.main_window import MainWindow
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")

@@ -13,7 +13,7 @@ STAMP = VENV_DIR / ".requirements.sha256"
 
 
 def ensure_venv() -> None:
-    if os.environ.get("GUITAR_TUNER_NO_VENV") == "1":
+    if getattr(sys, "frozen", False) or os.environ.get("GUITAR_TUNER_NO_VENV") == "1":
         return
 
     try:
